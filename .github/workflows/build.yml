@@ -1,0 +1,50 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Descargar ffmpeg para Windows
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpegtmp
+          $exe = Get-ChildItem -Path ffmpegtmp -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path ffmpeg | Out-Null
+          Copy-Item $exe.FullName ffmpeg/ffmpeg.exe
+
+      - name: Instalar PyInstaller
+        run: pip install pyinstaller
+
+      - name: Compilar EXE
+        run: pyinstaller --onefile --windowed --name AMV-Converter --add-binary "ffmpeg\ffmpeg.exe;." amv_converter.py
+
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: AMV-Converter-exe
+          path: dist/AMV-Converter.exe
+
+      - name: Publicar en Releases (latest)
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest build' }}
+          files: dist/AMV-Converter.exe
+          make_latest: true
