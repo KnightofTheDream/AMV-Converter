@@ -8,16 +8,18 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+import amv_muxer
+
 APP_TITLE = "AMV Converter"
-AUDIO_RATE = 22050
 SUPPORTED_INPUTS = (".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv", ".webm", ".3gp", ".mpg", ".mpeg", ".m4v", ".ts")
-RESOLUTIONS = ["160x120 (recomendado)", "128x96", "128x128", "176x144"]
-FPS_VALUES = ["10", "14", "15"]
-QUALITIES = [("Baja (archivo pequeño)", "128k"), ("Media (recomendada)", "256k"), ("Alta (mejor imagen)", "384k")]
+RESOLUTIONS = ["160x128 (recomendada)", "160x120", "128x96", "128x128", "176x144"]
+FPS_VALUES = ["16", "15", "12", "10"]
+QUALITIES = [("Baja (archivo pequeño)", "192k"), ("Media", "384k"), ("Alta (como el conversor original)", "576k")]
 
 
 def resource_dir():
@@ -36,82 +38,90 @@ def find_ffmpeg():
     return found
 
 
-def ffprobe_duration(ffmpeg, input_path):
-    """Obtiene la duración (segundos) del video de entrada."""
+def probe_media(ffmpeg, input_path):
+    """Devuelve (duración en segundos, tiene audio) del video de entrada."""
     cmd = [ffmpeg, "-hide_banner", "-i", input_path]
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     match = re.search(r"Duration:\s*(\d+):(\d+):(\d+)", proc.stderr)
-    if not match:
-        return None
-    hours, minutes, seconds = (int(part) for part in match.groups())
-    return hours * 3600 + minutes * 60 + seconds
-
-
-def build_command(ffmpeg, input_path, output_path, width, height, fps, bitrate, no_audio):
-    """Construye el comando ffmpeg con los parámetros que exige el formato AMV."""
-    audio_args = []
-    if not no_audio:
-        # El muxer AMV exige un bloque de audio por fotograma: block_size = tasa/fps
-        block_size = AUDIO_RATE // fps
-        audio_args = [
-            "-c:a", "adpcm_ima_amv",
-            "-ar", str(AUDIO_RATE),
-            "-ac", "1",
-            "-block_size", str(block_size),
-        ]
-    return [
-        ffmpeg,
-        "-hide_banner",
-        "-nostdin",
-        "-loglevel", "error",
-        "-progress", "pipe:1",
-        "-nostats",
-        "-y",
-        "-i", input_path,
-        "-vf",
-        "scale={0}:{1}:force_original_aspect_ratio=decrease,"
-        "pad={0}:{1}:(ow-iw)/2:(oh-ih)/2:color=black,format=yuvj420p".format(width, height),
-        "-r", str(fps),
-        "-c:v", "amv",
-        "-strict", "experimental",
-        "-b:v", bitrate,
-    ] + audio_args + [
-        "-f", "amv",
-        output_path,
-    ]
+    duration = None
+    if match:
+        hours, minutes, seconds = (int(part) for part in match.groups())
+        duration = hours * 3600 + minutes * 60 + seconds
+    return duration, "Audio:" in proc.stderr
 
 
 def convert_file(ffmpeg, input_path, output_path, width, height, fps, bitrate, no_audio,
                  progress_cb=None, should_cancel=None):
-    """Convierte un archivo a AMV. Lanza RuntimeError si falla."""
-    duration = ffprobe_duration(ffmpeg, input_path)
-    cmd = build_command(ffmpeg, input_path, output_path, width, height, fps, bitrate, no_audio)
-    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                               encoding="utf-8", errors="replace")
-    try:
-        for line in process.stdout:
-            line = line.strip()
-            if not line or "=" not in line:
-                continue
-            key, value = line.split("=", 1)
-            if key in ("out_time_us", "out_time_ms") and duration and progress_cb:
-                micros = int(value)
-                progress_cb(min(99, max(0, int(micros / duration / 10))))
-            elif should_cancel and should_cancel():
-                process.terminate()
+    """Convierte un archivo a AMV. Lanza RuntimeError si falla.
+
+    FFmpeg solo codifica (fotogramas AMV + PCM s16le en un AVI intermedio);
+    amv_muxer ensambla el contenedor final con la estructura exacta que
+    esperan los reproductores (160x128 @ 16 fps, bloque ADPCM por fotograma).
+    """
+    duration, source_has_audio = probe_media(ffmpeg, input_path)
+    include_audio = not no_audio
+    use_lavfi = include_audio and not source_has_audio
+    frame_size = amv_muxer.audio_frame_size(fps)
+
+    with tempfile.TemporaryDirectory(prefix="amvconv_") as tmp:
+        avi_path = os.path.join(tmp, "intermediate.avi")
+        pcm_path = os.path.join(tmp, "audio.pcm")
+        cmd = [ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
+               "-progress", "pipe:1", "-nostats", "-y",
+               "-i", input_path]
+        if use_lavfi:
+            cmd += ["-f", "lavfi", "-i", "anullsrc=r=22050:cl=mono"]
+        cmd += ["-map", "0:v:0",
+                "-vf", "scale={0}:{1}:force_original_aspect_ratio=decrease,"
+                        "pad={0}:{1}:(ow-iw)/2:(oh-ih)/2:color=black,"
+                        "format=yuvj420p".format(width, height),
+                "-r", str(fps),
+                "-c:v", "amv", "-strict", "experimental",
+                "-b:v", bitrate]
+        if include_audio:
+            cmd += ["-map", ("1:a:0" if use_lavfi else "0:a:0")]
+            if use_lavfi:
+                cmd += ["-shortest"]
+            cmd += ["-c:a", "pcm_s16le", "-ar", str(amv_muxer.AUDIO_RATE),
+                    "-ac", "1"]
+        else:
+            cmd += ["-an"]
+        cmd += ["-f", "avi", avi_path]
+
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, encoding="utf-8", errors="replace")
+        try:
+            for line in process.stdout:
+                line = line.strip()
+                if not line or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                if key in ("out_time_us", "out_time_ms") and duration and progress_cb:
+                    micros = int(value)
+                    percent = min(70, max(0, int(micros / duration * 70)))
+                    progress_cb(percent)
+                elif should_cancel and should_cancel():
+                    process.terminate()
+                    raise RuntimeError("Conversión cancelada por el usuario.")
+            _, stderr = process.communicate()
+            if should_cancel and should_cancel():
                 raise RuntimeError("Conversión cancelada por el usuario.")
-        _, stderr = process.communicate()
-        if should_cancel and should_cancel():
-            raise RuntimeError("Conversión cancelada por el usuario.")
-        if process.returncode != 0:
-            raise RuntimeError(stderr.strip() or "ffmpeg terminó con código {0}".format(process.returncode))
+            if process.returncode != 0:
+                raise RuntimeError(stderr.strip() or
+                                   "ffmpeg terminó con código {0}".format(process.returncode))
+        finally:
+            if process.poll() is None:
+                process.terminate()
+
+        if not os.path.isfile(avi_path):
+            raise RuntimeError("No se pudo procesar el video de entrada.")
+        for percent in amv_muxer.assemble_amv(output_path, avi_path, pcm_path,
+                                              width, height, fps, frame_size,
+                                              include_audio, should_cancel):
+            if progress_cb:
+                progress_cb(70 + percent * 30 // 100)
         if not os.path.isfile(output_path):
             raise RuntimeError("No se generó el archivo de salida.")
-    finally:
-        if process.poll() is None:
-            process.terminate()
-    if progress_cb:
-        progress_cb(100)
 
 
 def unique_output_path(directory, stem):
@@ -189,7 +199,7 @@ class ConverterApp:
         self.combo_res = add_option("Resolución", RESOLUTIONS, 0, 0, RESOLUTIONS[0])
         self.combo_fps = add_option("FPS", FPS_VALUES, 0, 1, "10")
         self.combo_quality = add_option("Calidad", [name for name, _ in QUALITIES], 2, 0,
-                                        QUALITIES[1][0])
+                                        QUALITIES[2][0])
         self.audio_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(frame_opts, text="Incluir audio", variable=self.audio_var).grid(
             row=3, column=1, padx=10, sticky="w")
