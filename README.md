@@ -16,7 +16,7 @@ Aplicación de escritorio (Windows) para convertir videos **MP4, AVI, MKV, MOV, 
 2. Pulsa **📂 Elegir videos...** y selecciona uno o varios archivos (conversión por lotes).
 3. Ajusta las opciones si quieres (los valores por defecto replican los archivos del conversor original de estos reproductores):
    - **Resolución**: `160x128` (recomendada, es la nativa del reproductor), `160x120`, `128x96`, `128x128`, `176x144`. Los videos se reescalan y se rellenan con bandas negras para no deformarse.
-   - **FPS**: `16` (recomendado), `15`, `12` o `10`.
+   - **FPS**: fijo en `16`. El reproductor solo acepta ese valor; cualquier otro da "formato erróneo".
    - **Calidad**: bitrate de video 192k / 384k / 576k.
    - **Incluir audio**: audio ADPCM mono 22050 Hz (formato AMV estándar). Desmárcalo para videos mudos.
 4. Elige la **carpeta de salida** (por defecto, la misma de cada video).
@@ -45,5 +45,5 @@ del reproductor: cabecera idéntica byte a byte y misma estructura de chunks.
 ## ❓ Solución de problemas
 
 - **"No se encontró ffmpeg"**: si compilas desde código, asegúrate de que `ffmpeg.exe` está junto al script o en el PATH. El `.exe` de las releases ya lo incluye.
-- **El reproductor no reproduce el archivo**: mantén la resolución `160x128` y FPS `16` (valores por defecto); son los que usa el propio reproductor. Si usas otra resolución o FPS, vuelve a los valores recomendados.
+- **El reproductor no reproduce el archivo**: mantén la resolución `160x128` (los FPS van fijos en 16); son los valores que usa el propio reproductor. Si cambiaste la resolución, vuelve a la recomendada.
 - **Solo acepta archivos `.amv`**: copia el `.amv` a la tarjeta microSD y ábrelo desde el explorador de archivos del reproductor.

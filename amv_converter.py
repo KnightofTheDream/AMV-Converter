@@ -18,7 +18,7 @@ import amv_muxer
 APP_TITLE = "AMV Converter"
 SUPPORTED_INPUTS = (".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv", ".webm", ".3gp", ".mpg", ".mpeg", ".m4v", ".ts")
 RESOLUTIONS = ["160x128 (recomendada)", "160x120", "128x96", "128x128", "176x144"]
-FPS_VALUES = ["16", "15", "12", "10"]
+FIXED_FPS = 16
 QUALITIES = [("Baja (archivo pequeño)", "192k"), ("Media", "384k"), ("Alta (como el conversor original)", "576k")]
 
 
@@ -197,7 +197,11 @@ class ConverterApp:
             return combo
 
         self.combo_res = add_option("Resolución", RESOLUTIONS, 0, 0, RESOLUTIONS[0])
-        self.combo_fps = add_option("FPS", FPS_VALUES, 0, 1, "10")
+        tk.Label(frame_opts, text="FPS", font=("Segoe UI", 10, "bold"),
+                 bg="#1e1f26", fg="#ffffff").grid(row=0, column=1, padx=10, sticky="w")
+        tk.Label(frame_opts, text="16 (fijo)", font=("Segoe UI", 10),
+                 bg="#2a2b34", fg="#9aa0b0", anchor="w", width=22).grid(
+            row=1, column=1, padx=10, pady=(0, 6), sticky="w")
         self.combo_quality = add_option("Calidad", [name for name, _ in QUALITIES], 2, 0,
                                         QUALITIES[2][0])
         self.audio_var = tk.BooleanVar(value=True)
@@ -265,7 +269,7 @@ class ConverterApp:
             messagebox.showwarning(APP_TITLE, "Primero elige uno o más videos.")
             return
         width, height = self.combo_res.get().split(" ")[0].split("x")
-        fps = int(self.combo_fps.get())
+        fps = FIXED_FPS
         quality_name = self.combo_quality.get()
         bitrate = next(bit for name, bit in QUALITIES if name == quality_name)
         no_audio = not self.audio_var.get()
